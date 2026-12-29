@@ -1,4 +1,5 @@
 pandas
+numpy<2.6
 seaborn
 scikit-learn
 tensorflow
