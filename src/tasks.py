@@ -14,59 +14,92 @@ import keras
 sns.set_style('whitegrid')
 
 
+# Quality thresholds for the classification task:
+# 0-5 -> Low (0), 6-7 -> Medium (1), 8-10 -> High (2)
+QUALITY_BINS = [-1, 5, 7, 10]
+CLASS_NAMES = ['Low', 'Medium', 'High']
+
+
 def load_data(red_path: str, white_path: str) -> pd.DataFrame:
     """
     Loading and combining datasets of red and white wine.
 
-    Note: Don't forget to add the 'type' characteristic
-    """
-    # TODO: your code
-    data = None
+    The 'type' column ('red' or 'white') is added as the last column.
+    Column names are stripped of spaces before merging, and rows with
+    missing values are dropped.
 
-    return data
+    Raises:
+        ValueError: If the two files have different columns. Otherwise the
+            merge would fill the gaps with NaN and dropna() would silently
+            delete one of the datasets.
+    """
+    frames = []
+    for path, wine_type in ((red_path, 'red'), (white_path, 'white')):
+        frame = pd.read_csv(path, sep=';')
+        frame.columns = frame.columns.str.strip()
+        frame['type'] = wine_type
+        frames.append(frame)
+
+    different = set(frames[0].columns) ^ set(frames[1].columns)
+    if different:
+        raise ValueError('The datasets have different columns: '
+                         f'{sorted(different)}')
+
+    return pd.concat(frames, ignore_index=True).dropna().reset_index(drop=True)
 
 
 def remove_outliers(df: pd.DataFrame, features: pd.Index) -> pd.DataFrame:
-    """Removing outliers from the dataset using the IQR method."""
-    df_clean = df.copy()
+    """
+    Removing outliers from the dataset using the IQR method.
 
-    # TODO: your code
+    The bounds of every feature are computed on the original data, so the
+    result does not depend on the order of the features. A row is removed
+    if at least one of its feature values is outside the bounds.
+    """
+    values = df[list(features)]
+    q1 = values.quantile(0.25)
+    q3 = values.quantile(0.75)
+    iqr = q3 - q1
 
-    return df_clean
+    inside = (values >= q1 - 1.5 * iqr) & (values <= q3 + 1.5 * iqr)
+    return df[inside.all(axis=1)].reset_index(drop=True)
 
 
 def scale_features(
     X_train: pd.DataFrame,
     X_test: pd.DataFrame
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Standardization of features."""
-    # TODO: your code
-    X_train_scaled = None
-    X_test_scaled = None
+    """Standardization of features (the scaler is fitted on train only)."""
+    scaler = StandardScaler()
+    X_train_scaled = scaler.fit_transform(X_train)
+    X_test_scaled = scaler.transform(X_test)
 
     return X_train_scaled, X_test_scaled
 
 
 def encode_categorical_variables(data: pd.DataFrame) -> pd.DataFrame:
     """
-    Encoding categorical variables.
-    
-    This time you need to use LabelEncoder
+    Encoding the 'type' column with LabelEncoder (red -> 0, white -> 1).
+
+    The encoder is fitted on both known types, so the codes stay the same
+    even if the data contains wines of only one type.
     """
     data_encoded = data.copy()
-
-    # TODO: your code
+    encoder = LabelEncoder().fit(['red', 'white'])
+    data_encoded['type'] = encoder.transform(data_encoded['type'])
 
     return data_encoded
 
 
 def prepare_regression_data(
         data: pd.DataFrame) -> tuple[pd.DataFrame, pd.Series]:
-    """Preparing data for the regression task."""
-    # TODO: your code
+    """
+    Preparing data for the regression task.
 
-    X = None
-    y = None
+    X contains all columns except 'quality' and 'type', y is 'quality'.
+    """
+    X = data.drop(columns=['quality', 'type'], errors='ignore')
+    y = data['quality']
 
     return X, y
 
@@ -74,12 +107,18 @@ def prepare_regression_data(
 def build_regression_model(input_dim: int) -> keras.Model:
     """
     Creating a neural network regressor.
-    
-    Use `keras.layers.Input` and `keras.layers.Dense`.
-    """
-    model = keras.Sequential()
 
-    # TODO: your code
+    The output layer has one neuron and no activation function.
+    """
+    model = keras.Sequential([
+        keras.layers.Input(shape=(input_dim,)),
+        keras.layers.Dense(input_dim, activation='relu'),
+        keras.layers.Dense(64, activation='relu'),
+        keras.layers.Dense(32, activation='relu'),
+        keras.layers.Dense(16, activation='relu'),
+        keras.layers.Dense(1),
+    ])
+    model.compile(loss='mean_squared_error', optimizer='adam', metrics=['mse'])
 
     return model
 
@@ -89,39 +128,55 @@ def train_regression_model(model: keras.Model,
                            y_train: pd.Series,
                            epochs: int = 50,
                            batch_size: int = 32) -> keras.callbacks.History:
-    """Training the neural network regressor."""
-    # TODO: your code
-
-    history = None
-
-    return history
+    """Training the neural network regressor (20% of train is validation)."""
+    return model.fit(np.asarray(X_train),
+                     np.asarray(y_train),
+                     epochs=epochs,
+                     batch_size=batch_size,
+                     validation_split=0.2,
+                     verbose=1)
 
 
 def evaluate_regression_model(
         model: keras.Model, X_test: pd.DataFrame,
         y_test: pd.Series) -> dict[str, float | np.ndarray]:
-    """Evaluating the neural network regressor."""
-    # TODO: your code
+    """Evaluating the neural network regressor with MSE and R2."""
+    # predict() returns shape (n, 1), the metrics need shape (n,)
+    predictions = model.predict(np.asarray(X_test), verbose=0).ravel()
 
-    # Model evaluation
-    results = {'MSE': 0.0, 'R2': 0.0}
-
-    return results
+    return {
+        'MSE': mean_squared_error(y_test, predictions),
+        'R2': r2_score(y_test, predictions),
+    }
 
 
 def prepare_classification_data(
-        data: pd.DataFrame) -> tuple[pd.DataFrame, pd.Series]:
+        data: pd.DataFrame) -> tuple[pd.DataFrame, np.ndarray]:
     """
     Preparing data for the classification task.
-    
-    Use keras.utils.to_categorical to convert labels
-    into a one-hot encoded vector.
-    """
-    # Categorization of quality ratings
-    # TODO: your code
 
-    X = None
-    y = None
+    Quality is converted to a class (0 - Low, 1 - Medium, 2 - High) and then
+    to a one-hot vector. X does not contain 'quality' or the class itself,
+    otherwise the model would see the answer; 'type' is excluded as in the
+    regression task.
+
+    Raises:
+        ValueError: If a quality rating is missing or outside 0-10.
+    """
+    if not data['quality'].between(0, 10).all():
+        raise ValueError("'quality' must be a number from 0 to 10 "
+                         'without missing values')
+
+    data = data.copy()
+    data['quality_class'] = pd.cut(data['quality'],
+                                   bins=QUALITY_BINS,
+                                   labels=False)
+
+    X = data.drop(columns=['quality', 'type', 'quality_class'],
+                  errors='ignore')
+    # num_classes is explicit: always 3 columns, even if a class is absent
+    y = keras.utils.to_categorical(data['quality_class'],
+                                   num_classes=len(CLASS_NAMES))
 
     return X, y
 
@@ -130,41 +185,70 @@ def build_classification_model(input_dim: int,
                                num_classes: int) -> keras.Model:
     """
     Creating a neural network classifier.
-    
-    Use `keras.layers.Input` and `keras.layers.Dense`.
-    """
-    model = keras.Sequential()
 
-    # TODO: your code
+    The softmax output gives a probability for each class.
+    """
+    model = keras.Sequential([
+        keras.layers.Input(shape=(input_dim,)),
+        keras.layers.Dense(input_dim, activation='relu'),
+        keras.layers.Dense(64, activation='relu'),
+        keras.layers.Dense(32, activation='relu'),
+        keras.layers.Dense(16, activation='relu'),
+        keras.layers.Dense(num_classes, activation='softmax'),
+    ])
+    model.compile(loss='categorical_crossentropy',
+                  optimizer='adam',
+                  metrics=['accuracy'])
 
     return model
 
 
-def train_classification_model(model,
-                               X_train,
-                               y_train,
-                               epochs=50,
-                               batch_size=32) -> keras.callbacks.History:
-    """Training the neural network classifier."""
-    # TODO: your code
-
-    history = None
-
-    return history
+def train_classification_model(model: keras.Model,
+                               X_train: pd.DataFrame,
+                               y_train: np.ndarray,
+                               epochs: int = 50,
+                               batch_size: int = 32
+                               ) -> keras.callbacks.History:
+    """Training the neural network classifier (20% of train is validation)."""
+    return model.fit(np.asarray(X_train),
+                     np.asarray(y_train),
+                     epochs=epochs,
+                     batch_size=batch_size,
+                     validation_split=0.2,
+                     verbose=1)
 
 
 def evaluate_classification_model(
         model: keras.Model, X_test: pd.DataFrame,
-        y_test: pd.Series) -> dict[str, float | str | dict]:
-    """Evaluating the neural network classifier."""
-    # TODO: your code
+        y_test: np.ndarray) -> dict[str, float | str | dict]:
+    """
+    Evaluating the neural network classifier.
 
-    # Model evaluation
-    results = {'report': "", 'accuracy': 0.0}
-    return results
+    One-hot labels and predicted probabilities are converted back to class
+    numbers with argmax.
+    """
+    probabilities = model.predict(np.asarray(X_test), verbose=0)
+    predicted = np.argmax(probabilities, axis=1)
+    actual = np.argmax(np.asarray(y_test), axis=1)
+
+    num_classes = probabilities.shape[1]
+    names = CLASS_NAMES if num_classes == len(CLASS_NAMES) else None
+
+    return {
+        # all classes are listed, even if one is absent from the test set
+        'report': classification_report(actual,
+                                        predicted,
+                                        labels=list(range(num_classes)),
+                                        target_names=names,
+                                        zero_division=0),
+        'accuracy': accuracy_score(actual, predicted),
+    }
 
 
 def main():
+    # Fixed seed: the same weights and results on every run
+    keras.utils.set_random_seed(42)
+
     # Loading data
     data = load_data('winequality-red.csv', 'winequality-white.csv')
 
