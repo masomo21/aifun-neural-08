@@ -91,6 +91,23 @@ def encode_categorical_variables(data: pd.DataFrame) -> pd.DataFrame:
     return data_encoded
 
 
+def check_quality(quality: pd.Series) -> None:
+    """
+    Checking that every quality rating is a number from 0 to 10.
+
+    Missing values are checked separately: in nullable pandas columns
+    between() gives <NA> for them and all() skips <NA>.
+
+    Raises:
+        ValueError: If a rating is missing or outside 0-10.
+    """
+    missing = int(quality.isna().sum())
+    if missing:
+        raise ValueError(f"'quality' has {missing} missing value(s)")
+    if not quality.between(0, 10).all():
+        raise ValueError("'quality' must be from 0 to 10")
+
+
 def prepare_regression_data(
         data: pd.DataFrame) -> tuple[pd.DataFrame, pd.Series]:
     """
@@ -98,6 +115,8 @@ def prepare_regression_data(
 
     X contains all columns except 'quality' and 'type', y is 'quality'.
     """
+    check_quality(data['quality'])
+
     X = data.drop(columns=['quality', 'type'], errors='ignore')
     y = data['quality']
 
@@ -157,23 +176,22 @@ def prepare_classification_data(
 
     Quality is converted to a class (0 - Low, 1 - Medium, 2 - High) and then
     to a one-hot vector. X does not contain 'quality' or the class itself,
-    otherwise the model would see the answer; 'type' is excluded as in the
-    regression task.
+    otherwise the model would see the answer. The wine type stays in X as
+    a feature (red -> 0, white -> 1); it is encoded here if it is still text.
 
     Raises:
         ValueError: If a quality rating is missing or outside 0-10.
     """
-    if not data['quality'].between(0, 10).all():
-        raise ValueError("'quality' must be a number from 0 to 10 "
-                         'without missing values')
+    check_quality(data['quality'])
 
     data = data.copy()
+    if 'type' in data and not pd.api.types.is_numeric_dtype(data['type']):
+        data = encode_categorical_variables(data)
     data['quality_class'] = pd.cut(data['quality'],
                                    bins=QUALITY_BINS,
                                    labels=False)
 
-    X = data.drop(columns=['quality', 'type', 'quality_class'],
-                  errors='ignore')
+    X = data.drop(columns=['quality', 'quality_class'])
     # num_classes is explicit: always 3 columns, even if a class is absent
     y = keras.utils.to_categorical(data['quality_class'],
                                    num_classes=len(CLASS_NAMES))
